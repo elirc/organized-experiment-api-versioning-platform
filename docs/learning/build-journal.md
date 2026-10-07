@@ -28,7 +28,7 @@
 ## Stage 6 — Added focused tests and learning docs
 - Built: `tests/**`, `docs/architecture/**`, and `docs/learning/**`.
 - Decision: prefer a small suite that locks down the riskiest boundaries over broad but shallow coverage.
-- Why: the route auth test, validation test, transition test, and ownership test each target a class of failure that would matter in production.
+- Why: the route auth test, validation test, transition test, and ownership test each target a class of failure that would matter in production. (Verified count: 4 `it(...)` cases across 3 files. The "route auth" test turned out to exercise the rollout gate rather than the ADMIN role check. See `docs/learning/testing-rationale.md`.)
 
 ## Major Decisions
 
@@ -167,3 +167,29 @@
   - `tests/routes/version-rollout-route.test.ts`: verify the test fails for the intended security reason.
   - `docs/learning/flow-traces.md`: verify every trace names real files and functions from the codebase.
 - Strong reviewer flag: a junior reviewer might approve docs that describe abstractions without checking whether the file paths and function names are real.
+
+## Retrospective: what each decision cost (verified in the docs refinement pass)
+
+The three major decisions above held up. Each one also has a verified cost that the original journal did not record. Evidence is `file:line`. "node:test" means it was reproduced against a scratch copy of the code (see `docs/architecture/README.md`, verification log).
+
+### Decision 1 (central registry): cost observed
+- The registry is authoritative for lifecycle and sunset, but the doc generator re-types those values as string literals (`scripts/generate-version-docs.ts:17-19`). The "one place for policy" promise stops at the docs.
+- `getVersionDefinition` is a bare property lookup (`version-registry.ts:57-59`), so prototype keys pass as "versions" (node:test).
+- `getCreateProfileSchema`/`getUpdateProfileSchema` choose by `version === "v1" ? ... : ...` (`customer-profile-schemas.ts:52-58`). A third version would silently get v2's schemas. The registry decision did not reach the validation layer.
+
+### Decision 2 (canonical model + edge translation): cost observed
+- The lossy mappings the journal warned about are real and reach users: TRIAL is promoted on a v1 round-trip, ARCHIVED gives 409 on a v1 round-trip, a one-word `fullName` overwrites `familyName` with `"Unknown"`, and `externalReference` is accepted by PATCH and then dropped (node:test for the first three; reading for the last).
+- The mappers always emit every key (with `undefined` values), so the service's `Object.keys(input)` audit over-reports changed fields (node:test).
+
+### Decision 3 (runtime rollout state): cost observed
+- Only `rolloutPercentage` and `allowlistJson` are read back. The table also stores `lifecycle`, `isDefault`, `docsPath`, `deprecationDate` and `sunsetDate`, which nothing reads (`version-catalog-repository.ts:38-39,57-58`; `schema.prisma:43-55`).
+- Every request pays one `findUnique` for the overlay (`api-version-service.ts:78`), with no cache. The journal's "future pain: cache invalidation at scale" has not been reached, because there is no cache yet.
+
+### Stage 5 (telemetry on success and failure): cost observed
+- Logging failures was the right call. But telemetry is awaited inside the `try` (`customer-profiles/route.ts:98-103`), so a telemetry failure becomes a request failure, even after the write committed (F4, reading only).
+- With no seed, the demo users do not exist, so the telemetry FK (`schema.prisma:80`) fails on every request against a fresh database.
+
+### Slice 5 reviewer focus, re-checked
+- "verify the UI calls the API instead of bypassing it": holds. Both hooks call `fetch` against `/api/platform/*` (`use-api-versions.ts:49,60`; `use-customer-profiles.ts:42`).
+- "verify the test fails for the intended security reason": **does not hold** for `tests/routes/version-rollout-route.test.ts`. The reviewer flag was right to ask.
+- "verify every trace names real files and functions": all function names in `docs/learning/flow-traces.md` exist. Two traces described behaviour the code does not have (the rollout rejection point, and "archived records are immutable"). Both were corrected in place.
